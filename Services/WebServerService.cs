@@ -15,6 +15,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace DuoAssistant.Services
@@ -255,6 +256,71 @@ namespace DuoAssistant.Services
                 string body;
                 using (var reader = new StreamReader(ctx.Request.Body)) body = await reader.ReadToEndAsync();
                 return Json(CommandDispatcher.Execute("QueuePrint", body));
+            });
+
+            // MCP 端点：把打印能力暴露为 Model Context Protocol 工具，供任意 LLM Agent / MCP 客户端接入。
+            app.Map("/api/mcp", async (HttpContext ctx) =>
+            {
+                if (string.Equals(ctx.Request.Method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    ctx.Response.StatusCode = 405;
+                    ctx.Response.Headers["Allow"] = "POST, DELETE";
+                    await ctx.Response.WriteAsync("{\"error\":\"method not allowed; send JSON-RPC via POST\"}");
+                    return;
+                }
+                if (string.Equals(ctx.Request.Method, "DELETE", StringComparison.OrdinalIgnoreCase))
+                {
+                    ctx.Response.StatusCode = 200;
+                    return;
+                }
+                string body;
+                using (var reader = new StreamReader(ctx.Request.Body)) body = await reader.ReadToEndAsync();
+                var (json, isNotification) = McpService.Handle(body);
+                if (isNotification || string.IsNullOrEmpty(json))
+                {
+                    ctx.Response.StatusCode = 202;
+                    ctx.Response.Headers["MCP-Session-Id"] = "local";
+                    return;
+                }
+                ctx.Response.ContentType = "application/json; charset=utf-8";
+                ctx.Response.Headers["MCP-Session-Id"] = "local";
+                await ctx.Response.WriteAsync(json);
+            });
+
+            // 智能体接入清单：机器可读的 MCP 工具定义 + LLM function-calling 定义 + 接入说明。
+            // 不新增打印能力，只是把本机服务「可被任意智能体调用」这件事暴露为可消费的元数据。
+            app.MapGet("/api/agent-tools", () =>
+            {
+                var cfg = SettingsStore.Instance.Current;
+                var baseHttp = "http://" + cfg.WebHost + ":" + cfg.WebPort;
+                var (srvName, srvVer) = McpService.Describe();
+                var fn = JObject.FromObject(new
+                {
+                    name = "print",
+                    description = "静默打印一个文件（本机打印助手）。",
+                    parameters = new
+                    {
+                        type = "object",
+                        properties = new { target = new { type = "string" }, copies = new { type = "integer" } },
+                        required = new[] { "target" }
+                    }
+                });
+                var manifest = JObject.FromObject(new
+                {
+                    code = 200,
+                    data = JObject.FromObject(new
+                    {
+                        server = new { name = srvName, version = srvVer,
+                            transport = "mcp-http-streamable",
+                            mcpEndpoint = baseHttp + "/api/mcp",
+                            auth = string.IsNullOrWhiteSpace(cfg.ApiToken)
+                                ? "none (loopback)" : "X-Api-Token / Authorization Bearer / ?token=" },
+                        rest = baseHttp + "/api/print"
+                    })
+                });
+                manifest["data"]["mcpTool"] = JToken.Parse(McpService.ToolsListJson())["tools"]?.First;
+                manifest["data"]["function"] = fn;
+                return Results.Content(manifest.ToString(Formatting.None), "application/json; charset=utf-8");
             });
 
             // 便捷端点：生成条码/二维码并直接打印
