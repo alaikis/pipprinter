@@ -46,11 +46,21 @@ namespace DuoAssistant.Views.Pages
             _scanList.Columns[3].Width = 90;
             _scanList.Columns[4].Width = 90;
             _scanList.Columns[5].Width = 220;
-            _slugList.Columns[0].Width = 160;
-            _slugList.Columns[1].Width = 260;
-            _slugList.Columns[2].Width = 80;
             _slugList.Columns[3].Width = 300;
+            // 提示条独立成行，不再浮在列表首行之上（原来 Label Dock=None 会盖住第一行）。
             _slugInfo.Dock = DockStyle.Top;
+            _slugInfo.AutoSize = false;
+            _slugInfo.Height = 26;
+            _slugInfo.Padding = new Padding(2, 5, 2, 2);
+            _scanInfo.Dock = DockStyle.Top;
+            _scanInfo.AutoSize = false;
+            _scanInfo.Height = 26;
+            _scanInfo.Padding = new Padding(2, 5, 2, 2);
+            // 状态信息从工具栏移出成独立底栏，减少 11 个按钮在窄窗口下的换行层数。
+            _info.Dock = DockStyle.Bottom;
+            _info.AutoSize = false;
+            _info.Height = 26;
+            _info.Padding = new Padding(2, 5, 2, 2);
 
             _scanButton = Ui.Button(L10n.T("扫描局域网"), (s, e) => ScanLan(), 110, primary: true);
             // 网段输入框：留空时只做被动发现；填写后追加 active 端口探测。
@@ -69,38 +79,69 @@ namespace DuoAssistant.Views.Pages
                 Ui.Button(L10n.T("刷新别名"), (s, e) => RefreshSlugs(), 100),
                 Ui.Button(L10n.T("打印审计"), (s, e) => ShowPrintEvents(), 100),
                 Ui.Button(L10n.T("打开文档"), (s, e) => System.Diagnostics.Process.Start(
-                    new System.Diagnostics.ProcessStartInfo(Program.DocsUrl) { UseShellExecute = true }), 100),
-                _info);
+                    new System.Diagnostics.ProcessStartInfo(Program.DocsUrl) { UseShellExecute = true }), 100));
 
-            // 扫描结果在上、本机列表在下；两者共用同一工具栏。
+            // 上半：扫描结果 + 扫描提示条；下半：别名与本机列表。
+            // 每个列表独占一个 Fill 面板，提示条 Dock=Top，避免 Dock 顺序叠加遮挡。
             var scanPanel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 0, 0, 4) };
             scanPanel.Controls.Add(_scanList);
             scanPanel.Controls.Add(_scanInfo);
 
-            var localPanel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 4, 0, 0) };
-            localPanel.Controls.Add(_list);
-
-            var slugPanel = new Panel { Dock = DockStyle.Top, Height = 150, Padding = new Padding(0, 4, 0, 0) };
+            var slugPanel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 0, 4, 0) };
             slugPanel.Controls.Add(_slugList);
             slugPanel.Controls.Add(_slugInfo);
+
+            // 本机打印机列表：始终占下半区 70%，并设最小高度，
+            // 杜绝「固定 150px 别名区 + 工具栏换行」把它压成只剩一行。
+            var localPanel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 4, 0, 0), MinimumSize = new Size(0, 140) };
+            localPanel.Controls.Add(_list);
+
+            var lowerGrid = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+                BackColor = Theme.Border
+            };
+            lowerGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 30F));
+            lowerGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 70F));
+            lowerGrid.Controls.Add(slugPanel, 0, 0);
+            lowerGrid.Controls.Add(localPanel, 0, 1);
 
             var split = new SplitContainer
             {
                 Dock = DockStyle.Fill,
                 Orientation = Orientation.Horizontal,
-                SplitterDistance = 190,
-                BackColor = Theme.Border
+                BackColor = Theme.Border,
+                Panel1MinSize = 90,
+                Panel2MinSize = 220
             };
             split.Panel1.BackColor = Theme.Card;
             split.Panel2.BackColor = Theme.Card;
             split.Panel1.Controls.Add(scanPanel);
-            split.Panel2.Controls.Add(slugPanel);
-            split.Panel2.Controls.Add(localPanel);
+            split.Panel2.Controls.Add(lowerGrid);
 
             var root = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12) };
             root.Controls.Add(split);
+            root.Controls.Add(_info);
             root.Controls.Add(bar);
             Controls.Add(root);
+
+            // SplitterDistance 必须在控件获得实际尺寸后设置，否则构造期会被 MinSize 钳制。
+            // 只设一次，避免用户手动拖动分隔条后被 Layout 回调拉回。
+            bool splitSized = false;
+            split.Layout += (s, e) =>
+            {
+                if (splitSized || split.Height <= 300) return;
+                try
+                {
+                    int max = split.Height - split.Panel2MinSize - split.SplitterWidth;
+                    if (max > split.Panel1MinSize)
+                    {
+                        split.SplitterDistance = Math.Max(split.Panel1MinSize, Math.Min(190, max));
+                        splitSized = true;
+                    }
+                }
+                catch { /* 尺寸不足时保留默认分隔位置 */ }
+            };
 
             _scanInfo.Text = L10n.T("扫描结果仅用于识别设备；如需使用请在 Windows 中添加为网络打印机并安装厂商驱动。");
             _slugInfo.Text = L10n.T("别名（slug）：把 host:port 等复杂目标藏在一个友好名称后，打印入口统一智能调度。");
@@ -395,8 +436,28 @@ namespace DuoAssistant.Views.Pages
                     if (!string.IsNullOrEmpty(detail)) sb.AppendLine("        ↳ " + detail);
                 }
                 if (events.Count == 0) sb.AppendLine(L10n.T("（暂无记录）"));
-                MessageBox.Show(sb.ToString(), L10n.T("打印审计"),
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+                // 原先用 MessageBox（比例字体）显示空格对齐的表格，列必然错位。
+                // 改为等宽字体只读文本框，保证时间戳/主机/引擎/份数/字节/结果逐列对齐。
+                using (var view = new Form
+                {
+                    Text = L10n.T("打印审计"),
+                    Width = 760, Height = 460,
+                    StartPosition = FormStartPosition.CenterParent,
+                    MinimizeBox = false, MaximizeBox = false
+                })
+                {
+                    var box = new TextBox
+                    {
+                        Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
+                        WordWrap = false, ScrollBars = ScrollBars.Both,
+                        Font = Theme.MonoFont, BackColor = Theme.Card, ForeColor = Theme.Text,
+                        Text = sb.ToString(), BorderStyle = BorderStyle.None
+                    };
+                    view.Controls.Add(box);
+                    box.Select(0, 0);
+                    view.ShowDialog(this);
+                }
             }
             catch (Exception ex)
             {

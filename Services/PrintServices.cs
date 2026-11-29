@@ -628,7 +628,13 @@ namespace DuoAssistant.Services
                         }
                     }
                 }
-                if (!File.Exists(path)) File.WriteAllText(path, rendered);
+                // 无论模板来自 URL / 本地文件 / 内联，都把「替换后」的内容写到独立临时文件。
+                // 修复：本地文件模板原先 path 已存在，导致占位符替换结果不落盘、BuildJob 仍指向原模板。
+                // 写独立临时文件而非覆盖用户模板，避免污染源文件或重复打印时二次替换。
+                var renderedPath = Path.Combine(SettingsStore.Instance.TempDir,
+                    Guid.NewGuid().ToString("N") + (isHtml ? ".html" : ".txt"));
+                File.WriteAllText(renderedPath, rendered, System.Text.Encoding.UTF8);
+                path = renderedPath;
 
                 Tools.Logger(string.Format("模板打印 {0}: 来源 {1}, 替换 {2}/{3} 个占位符",
                     dt["jobId"]?.ToString() ?? "-", templateOrigin, replaced,

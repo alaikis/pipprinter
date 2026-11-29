@@ -183,7 +183,10 @@ namespace DuoAssistant.Views.Pages
                 using (var font = new Font("Microsoft YaHei", 9F, FontStyle.Regular))
                 using (var brush = new SolidBrush(Theme.Muted))
                 {
-                    var sf = new StringFormat { LineAlignment = StringAlignment.Center, Alignment = StringAlignment.Near };
+                    var sf = new StringFormat {
+                        LineAlignment = StringAlignment.Center, Alignment = StringAlignment.Near,
+                        FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter
+                    };
                     var rect = e.Bounds; rect.Inflate(-8, 0);
                     e.Graphics.DrawString(e.Header.Text, font, brush, rect, sf);
                 }
@@ -215,14 +218,21 @@ namespace DuoAssistant.Views.Pages
             lv.DrawSubItem += (s, e) =>
             {
                 var selected = (e.ItemState & ListViewItemStates.Selected) != 0;
+                var text = e.SubItem.Text ?? "";
+                if (text.Length == 0) return; // 无内容的格子不绘字（行背景由 DrawItem 已铺）
+
                 using (var brush = new SolidBrush(selected ? Theme.PrimaryDark : Theme.Text))
                 {
-                    var sf = new StringFormat { LineAlignment = StringAlignment.Center, Alignment = StringAlignment.Near };
+                    // 长文本（纸张规格/驱动名/路径）必须按列裁剪并加省略号，
+                    // 否则会溢出串到相邻列，视觉上像「挤成一行」。
+                    var sf = new StringFormat {
+                        LineAlignment = StringAlignment.Center, Alignment = StringAlignment.Near,
+                        FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter
+                    };
                     var rect = e.Bounds; rect.Inflate(-8, 0);
-                    e.Graphics.DrawString(e.SubItem.Text, lv.Font, brush, rect, sf);
+                    e.Graphics.DrawString(text, lv.Font, brush, rect, sf);
                 }
             };
-
             return lv;
         }
 
